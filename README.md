@@ -10,7 +10,8 @@ API-регресія для публічного [Swagger Petstore](https://pets
 
 ```
 collections/petstore-collection.json   Postman Collection v2.1
-.github/workflows/newman.yml           CI: прогін Newman, звіти, публікація на GitHub Pages
+.github/workflows/newman.yml           CI: Jira gate, прогін Newman, звіти, публікація на GitHub Pages
+scripts/jira-gate.sh                   перевірка Jira перед регресією (вхід + пошук тікетів)
 results/                                машиночитні результати прогонів (JUnit/JSON) — у git не потрапляють
 reports/                                HTML-звіти — у git не потрапляють
 ```
@@ -78,18 +79,60 @@ Import → `collections/petstore-collection.json` → **Run collection**. Зап
 
 ### GitHub Actions
 
-Workflow [`API regression (Newman)`](.github/workflows/newman.yml) запускається:
-- на push у `main`, коли змінюється колекція (`collections/**`) або сам workflow;
-- вручну: **Actions → API regression (Newman) → Run workflow** або `gh workflow run newman.yml`.
+Workflow [`API regression (Newman)`](.github/workflows/newman.yml) запускається так:
 
-Що робить:
+| Подія | `jira-gate` | `newman` | `publish-report` |
+|-------|-------------|----------|------------------|
+| `schedule`: щопонеділка о 07:00 UTC | так | лише якщо gate знайшов тікети | лише якщо newman справді відпрацював |
+| `workflow_dispatch` з `jira_gate = true` | так | лише якщо gate знайшов тікети | лише якщо newman справді відпрацював |
+| `workflow_dispatch` без прапорця | ні | так | лише якщо newman справді відпрацював |
+| `push` у `main` (змінилися `collections/**`, `scripts/jira-gate.sh` або workflow) | ні | так | лише якщо newman справді відпрацював |
 
-| Job | Кроки |
-|-----|-------|
+Ручний запуск: **Actions → API regression (Newman) → Run workflow** (прапорець *Check Jira first*), або з терміналу:
+
+```bash
+gh workflow run newman.yml -R fia-t/ai-api-testing
+```
+
+```bash
+gh workflow run newman.yml -R fia-t/ai-api-testing -f jira_gate=true
+```
+
+| Job | Що робить |
+|-----|-----------|
+| `jira-gate` | [`scripts/jira-gate.sh`](scripts/jira-gate.sh): перевіряє вхід у Jira, шукає тікети, пише їх з посиланнями в summary запуску. |
 | `newman` | Node 20, `newman@6` + `newman-reporter-htmlextra@1`; репортери `cli`, `json`, `htmlextra`. Завантажує артефакти `newman-report` (JSON) і `newman-html-report` (HTML), зберігаються 30 днів. |
-| `deploy-pages` | Лише на `main`: публікує HTML-звіт на GitHub Pages через `actions/deploy-pages`. |
+| `publish-report` | Лише на `main` і лише коли Newman створив звіт: публікує HTML-звіт на GitHub Pages через `actions/deploy-pages`. |
 
-Звіт публікується, **навіть коли assertions падають**: крок Newman має `continue-on-error`, а job `newman` позначається червоним уже після завантаження звітів. Тож прогін із падіннями лишається червоним, а свіжий звіт уже на Pages.
+Звіт публікується, **навіть коли assertions падають**: крок Newman має `continue-on-error`, а job `newman` позначається червоним уже після завантаження звітів. Тож прогін із падіннями лишається червоним, а свіжий звіт уже на Pages. Якщо Newman не запускався (gate не знайшов тікетів) або впав, не створивши звіту, Pages не оновлюється.
+
+### Перевірка Jira перед регресією (`jira-gate`)
+
+- **Jira:** `https://fiastiker.atlassian.net`. Це змінна `JIRA_BASE_URL` у workflow, не секрет.
+- **JQL** (змінна `JIRA_JQL`): `project = KAN AND labels = "api-testing" AND status = "Ready for QA"`. Написання лейбла і статусу звірено з Jira.
+- **Крок 1. Перевірка входу:** `GET /rest/api/3/myself`. Gate падає з явною помилкою, якщо відповідь не 200 або це не справжній активний користувач. Jira може відповісти анонімно (200 і 0 тікетів), тож без цієї перевірки зламаний токен виглядав би як «немає тікетів».
+- **Крок 2. Пошук:** `POST /rest/api/3/search/jql`, з пагінацією. Знайдені тікети з посиланнями пишуться в summary запуску.
+- **Без секретів** gate падає, і запуск за розкладом стає червоним, а не пропускається мовчки.
+- **Тікетів немає:** gate зелений, `newman` і `publish-report` пропущені, у summary «regression skipped».
+
+Секрети репозиторію (Settings → Secrets and variables → Actions):
+
+| Секрет | Значення |
+|--------|----------|
+| `JIRA_EMAIL` | email Atlassian-акаунта, яким ви входите в `fiastiker.atlassian.net` і яким створено токен |
+| `JIRA_API_TOKEN` | API-токен цього акаунта: https://id.atlassian.com/manage-profile/security/api-tokens → **Create API token** (без scopes) |
+
+```bash
+gh secret set JIRA_EMAIL -R fia-t/ai-api-testing
+```
+
+```bash
+gh secret set JIRA_API_TOKEN -R fia-t/ai-api-testing
+```
+
+Кожна команда попросить вставити значення. Воно не потрапить в історію shell.
+
+API-токен Atlassian має строк дії. Перевипустіть його до закінчення строку й оновіть `JIRA_API_TOKEN`, інакше запуск за розкладом почне падати на кроці перевірки входу.
 
 Pages налаштовано з джерелом **GitHub Actions** (Settings → Pages → Build and deployment → Source). Звіт: https://fia-t.github.io/ai-api-testing/ — після кожного прогону на `main` там лежить звіт останнього прогону.
 
