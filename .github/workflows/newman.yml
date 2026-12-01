@@ -5,8 +5,16 @@ on:
     branches: [main]
     paths:
       - 'collections/**'
+      - 'scripts/jira-gate.sh'
       - '.github/workflows/newman.yml'
+  schedule:
+    - cron: '0 7 * * 1' # every Monday 07:00 UTC — runs only if Jira has tickets Ready for QA
   workflow_dispatch:
+    inputs:
+      jira_gate:
+        description: 'Check Jira first (same logic as the Monday schedule)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,11 +23,45 @@ concurrency:
   group: newman-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  JIRA_BASE_URL: https://fiastiker.atlassian.net
+  # Label and status spelling verified in Jira (project KAN): label "api-testing", status "Ready for QA".
+  JIRA_JQL: 'project = KAN AND labels = "api-testing" AND status = "Ready for QA"'
+
 jobs:
+  jira-gate:
+    name: Jira gate
+    # Only the schedule and a manual run with jira_gate=true check Jira; push / plain manual runs skip it.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.jira_gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ticket_count: ${{ steps.gate.outputs.ticket_count }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find tickets Ready for QA
+        id: gate
+        env:
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+        run: bash scripts/jira-gate.sh
+
   newman:
     name: Run Petstore collection
+    needs: jira-gate
+    # Gate skipped (push / plain manual run) → run. Gate passed → run only if it found tickets.
+    # Gate failed (no secrets, bad login, Jira error) → skipped, and the run is red because of the gate.
+    if: >-
+      !cancelled() && (
+        needs.jira-gate.result == 'skipped' ||
+        (needs.jira-gate.result == 'success' && needs.jira-gate.outputs.ticket_count != '0')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      report_ready: ${{ steps.report.outputs.ready }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,6 +87,17 @@ jobs:
             --reporter-htmlextra-title "Petstore API regression" \
             --reporter-htmlextra-browserTitle "Petstore API regression"
 
+      - name: Check that Newman produced a report
+        id: report
+        if: always() && steps.newman.outcome != 'skipped'
+        run: |
+          if [ -s reports/index.html ] && [ -s results/newman-report.json ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Newman did not produce its reports; nothing will be published."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload JSON report
         if: always()
         uses: actions/upload-artifact@v4
@@ -64,7 +117,7 @@ jobs:
           retention-days: 30
 
       - name: Upload Pages artifact
-        if: always() && github.ref == 'refs/heads/main' && hashFiles('reports/index.html') != ''
+        if: always() && github.ref == 'refs/heads/main' && steps.report.outputs.ready == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: reports/
@@ -75,11 +128,14 @@ jobs:
           echo "::error::Newman reported failures; see the log and the HTML report."
           exit 1
 
-  deploy-pages:
+  publish-report:
     name: Publish report to GitHub Pages
     needs: newman
-    # Publish on main even when assertions failed (the newman job is then red, not cancelled).
-    if: always() && github.ref == 'refs/heads/main' && (needs.newman.result == 'success' || needs.newman.result == 'failure')
+    # Only when Newman really ran and produced a report — also when assertions failed (newman job red).
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.newman.result == 'success' || needs.newman.result == 'failure') &&
+      needs.newman.outputs.report_ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
