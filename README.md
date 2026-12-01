@@ -1,11 +1,16 @@
 # ai-api-testing
 
+[![API regression (Newman)](https://github.com/fia-t/ai-api-testing/actions/workflows/newman.yml/badge.svg)](https://github.com/fia-t/ai-api-testing/actions/workflows/newman.yml)
+
 API-регресія для публічного [Swagger Petstore](https://petstore3.swagger.io) (OpenAPI 3.0, `https://petstore3.swagger.io/api/v3`).
+
+**Останній HTML-звіт:** https://fia-t.github.io/ai-api-testing/
 
 ## Що всередині
 
 ```
 collections/petstore-collection.json   Postman Collection v2.1
+.github/workflows/newman.yml           CI: прогін Newman, звіти, публікація на GitHub Pages
 results/                                машиночитні результати прогонів (JUnit/JSON) — у git не потрапляють
 reports/                                HTML-звіти — у git не потрапляють
 ```
@@ -54,11 +59,11 @@ npx newman@6 run collections/petstore-collection.json \
   --reporter-json-export results/petstore-run.json
 ```
 
-HTML-звіт у `reports/`:
+HTML-звіт у `reports/` (той самий репортер, що й у CI):
 
 ```bash
-npx -p newman@6 -p newman-reporter-htmlextra newman run collections/petstore-collection.json \
-  --reporters cli,htmlextra --reporter-htmlextra-export reports/petstore-report.html
+npx -p newman@6 -p newman-reporter-htmlextra@1 newman run collections/petstore-collection.json \
+  --reporters cli,htmlextra --reporter-htmlextra-export reports/index.html
 ```
 
 Інший стенд:
@@ -70,6 +75,23 @@ npx newman@6 run collections/petstore-collection.json --env-var "baseUrl=http://
 ### Postman
 
 Import → `collections/petstore-collection.json` → **Run collection**. Запити мають іти по порядку (1 → 6), бо кожен крок використовує дані попереднього.
+
+### GitHub Actions
+
+Workflow [`API regression (Newman)`](.github/workflows/newman.yml) запускається:
+- на push у `main`, коли змінюється колекція (`collections/**`) або сам workflow;
+- вручну: **Actions → API regression (Newman) → Run workflow** або `gh workflow run newman.yml`.
+
+Що робить:
+
+| Job | Кроки |
+|-----|-------|
+| `newman` | Node 20, `newman@6` + `newman-reporter-htmlextra@1`; репортери `cli`, `json`, `htmlextra`. Завантажує артефакти `newman-report` (JSON) і `newman-html-report` (HTML), зберігаються 30 днів. |
+| `deploy-pages` | Лише на `main`: публікує HTML-звіт на GitHub Pages через `actions/deploy-pages`. |
+
+Звіт публікується, **навіть коли assertions падають**: крок Newman має `continue-on-error`, а job `newman` позначається червоним уже після завантаження звітів. Тож прогін із падіннями лишається червоним, а свіжий звіт уже на Pages.
+
+Pages налаштовано з джерелом **GitHub Actions** (Settings → Pages → Build and deployment → Source). Звіт: https://fia-t.github.io/ai-api-testing/ — після кожного прогону на `main` там лежить звіт останнього прогону.
 
 ## Примітки
 
